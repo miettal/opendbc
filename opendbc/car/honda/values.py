@@ -425,7 +425,11 @@ STEER_THRESHOLD = {
   CAR.ACURA_MDX_4G_MMR: 600,
   CAR.HONDA_CRV_6G: 600,
   CAR.HONDA_CITY_7G: 600,
-  CAR.HONDA_NBOX_2G: 600,
+  # N-Box: 600 -> 1200 (Honda default). On-road rlogs showed steeringTorque tracking the EPS
+  # command with opposite sign (reaction torque through the column), so 600 flagged steeringPressed
+  # on ~54% of active samples (~70% when |cmd|>0.5), freezing the lateral integrator and starving
+  # lagd/torqued of data. 1200 drops that to ~22% on the same route.
+  CAR.HONDA_NBOX_2G: 1200,
 }
 
 

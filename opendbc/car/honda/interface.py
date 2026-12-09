@@ -230,7 +230,12 @@ class CarInterface(CarInterfaceBase):
       #   low speed and tapering down by highway speed targets that gap without touching the
       #   already-comfortable higher-speed behavior. Needs on-road validation.
       ret.lateralParams.torqueBP, ret.lateralParams.torqueV = [[0, 4096], [0, 4096]]
-      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[10., 20.], [0.30, 0.20]]
+      # - kp cut 25% (0.30/0.20 -> 0.22/0.15) after STEER_THRESHOLD 1200 + the controlsd lag fix let the
+      #   integrator actually run: on-road the P term alone was responsible for the per-frame command
+      #   jitter (P frame-to-frame delta std 0.087 vs I 0.0005 / F 0.0055), exceeding Honda's 0.03/frame
+      #   torque rate limit ~28% of the time, which re-froze the integrator via steer_limited_by_safety.
+      #   Paired with a 50ms setpoint low-pass in the fork's latcontrol_pid. ki unchanged.
+      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[10., 20.], [0.22, 0.15]]
       ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[10., 20.], [0.09, 0.06]]
       ret.lateralTuning.pid.kf = 0.00018
       ret.steerActuatorDelay = 0.15

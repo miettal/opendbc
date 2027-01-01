@@ -214,9 +214,16 @@ class CarInterface(CarInterfaceBase):
       #   jitter (P frame-to-frame delta std 0.087 vs I 0.0005 / F 0.0055), exceeding Honda's 0.03/frame
       #   torque rate limit ~28% of the time, which re-froze the integrator via steer_limited_by_safety.
       #   Paired with a 50ms setpoint low-pass in the fork's latcontrol_pid. ki unchanged.
-      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[10., 20.], [0.22, 0.15]]
+      # - 2027-01-01 (sunnypilot 2026.003 base, 10.4 min engaged >29km/h hands-off): P still dominated
+      #   (mean |P| 0.38 vs |I| 0.21 / |F| 0.14), and on near-straight road (desired lat accel
+      #   <0.5 m/s^2) the output flipped sign ~1.0/s and sat at the torque limit 16% of the time -- an
+      #   overshoot oscillation against the 0.2-0.7s EPS lag. kp cut another ~20% (0.22/0.15 ->
+      #   0.18/0.12); kf raised ~10% (0.00018 -> 0.0002) so curve entry leans on feedforward, which
+      #   doesn't wait for error to build. Curves >0.5 m/s^2 still saturate ~45-50% of the time: that
+      #   is the EPS torque ceiling, not gains. ki unchanged.
+      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[10., 20.], [0.18, 0.12]]
       ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[10., 20.], [0.09, 0.06]]
-      ret.lateralTuning.pid.kf = 0.00018
+      ret.lateralTuning.pid.kf = 0.0002
       ret.steerActuatorDelay = 0.15
 
     elif candidate in (CAR.HONDA_E, CAR.HONDA_E_ADVANCE):

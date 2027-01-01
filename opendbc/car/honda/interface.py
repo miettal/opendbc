@@ -55,6 +55,16 @@ class CarInterface(CarInterfaceBase):
       ret.alphaLongitudinalAvailable = not (ret.flags & HondaFlags.BOSCH_CANFD)
       ret.openpilotLongitudinalControl = alpha_long and not (ret.flags & HondaFlags.BOSCH_CANFD)
       ret.pcmCruise = not ret.openpilotLongitudinalControl
+
+      # N-Box: enable openpilot longitudinal control by default (non-alpha)
+      if candidate == CAR.HONDA_NBOX_2G:
+        ret.alphaLongitudinalAvailable = False
+        ret.openpilotLongitudinalControl = True
+        ret.pcmCruise = False
+        # N-Box has no PCM to absorb accel error (pcmCruise=False) and tends to over-accelerate
+        # Add PI correction: without ki, overshoot goes uncorrected (aEgo >> acmd during accel)
+        ret.longitudinalTuning.kiBP = [0., 5., 35.]
+        ret.longitudinalTuning.kiV = [0.5, 0.35, 0.2]
     else:
       ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.hondaNidec)]
       ret.openpilotLongitudinalControl = True
@@ -159,8 +169,55 @@ class CarInterface(CarInterfaceBase):
     elif candidate == CAR.HONDA_RIDGELINE:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.38], [0.11]]
 
-    elif candidate in (CAR.HONDA_INSIGHT, CAR.HONDA_NBOX_2G):
+    elif candidate == CAR.HONDA_INSIGHT:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.6], [0.18]]
+
+    elif candidate == CAR.HONDA_NBOX_2G:
+      # Firmware reverse engineering of the EPS (39990-TTA-J040) suggested the LKAS command is
+      # clamped to +-0x333 (819) internally before scaling to the physical motor limit (+-2048),
+      # which would make values above 819 on the CAN 0xE4 message (+-4096 range) a no-op. That
+      # theory was tested on-road: torqueBP/V=[0,819] with kp/ki rescaled to reproduce the exact
+      # same torque-per-error curve as torqueBP/V=[0,4096]+kp=0.6/ki=0.18 (see git history on this
+      # branch) produced clearly weaker real-world assist than the original +-4096 config -- the
+      # opposite of what the clamp theory predicts (both should have delivered identical real
+      # torque). So the firmware clamp does not appear to reflect what the real vehicle does;
+      # sticking with the un-scaled, empirically-verified +-4096 range (CarControllerParams.STEER_MAX = 4096).
+      # The actual on-road problem is overshoot/oscillation, not insufficient torque: kp/ki were
+      # only ever a copy-paste from HONDA_INSIGHT (a much heavier hybrid sedan), never tuned for
+      # this specific, much lighter kei car. Halving both measurably cut oscillation on-road
+      # (sign-flip rate 177.9/min -> 120.3/min, angleError stddev 38.2deg -> 25.1deg) while still
+      # reaching full output when needed (saturated ~0.1% of active samples either way).
+      # Further iteration on top of that baseline:
+      # - kf raised 3x (0.00006 -> 0.00018): the default feedforward (kf * desired_angle * v_ego^2)
+      #   is dominated by v_ego^2, so at the low city speeds this car mostly sees, FF contributes
+      #   very little and P/I (reactive, error-after-the-fact) does nearly all the work -- a likely
+      #   contributor to the remaining oscillation. Raising kf lets the controller anticipate the
+      #   torque a curve needs instead of only reacting to tracking error.
+      # - kp/ki cut a further ~15% (0.3/0.09 -> 0.25/0.075) to keep chipping at the still-present
+      #   oscillation (sign flips, angleError stddev) without re-introducing the original
+      #   "can't hold the curve" complaint -- go slower here than the first halving.
+      # - steerActuatorDelay raised to 0.15 (from the untuned 0.1 default) to match the fallback
+      #   value used by newer/less-common Honda Bosch platforms in the `else` branch below; NBOX's
+      #   EPS is similarly non-standard and was never measured, so 0.1 was a guess, not a finding.
+      #   (A liveDelay-based measurement was attempted from historical drive logs, but never
+      #   reached a validated block count; the ~0.6-0.7s partial readings it produced came from too
+      #   little data to trust and were not adopted.)
+      # - kp/ki made speed-dependent: binning the same drive log by vEgo showed tracking error and
+      #   output usage both drop steadily as speed rises (18-36km/h: |err| median 1.46deg/p90 12deg;
+      #   36-54km/h: 0.81/3.71deg; 54-72km/h: 0.39/0.98deg), with city-speed driving the hardest to
+      #   track -- likely because the v_ego^2-scaled feedforward contributes little at low speed,
+      #   leaving P/I to do more of the work exactly where it's already struggling. Boosting kp/ki at
+      #   low speed and tapering down by highway speed targets that gap without touching the
+      #   already-comfortable higher-speed behavior. Needs on-road validation.
+      # - kp cut 25% (0.30/0.20 -> 0.22/0.15) after STEER_THRESHOLD 1200 + the controlsd lag fix let the
+      #   integrator actually run: on-road the P term alone was responsible for the per-frame command
+      #   jitter (P frame-to-frame delta std 0.087 vs I 0.0005 / F 0.0055), exceeding Honda's 0.03/frame
+      #   torque rate limit ~28% of the time, which re-froze the integrator via steer_limited_by_safety.
+      #   Paired with a 50ms setpoint low-pass in the fork's latcontrol_pid. ki unchanged.
+      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[10., 20.], [0.22, 0.15]]
+      ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[10., 20.], [0.09, 0.06]]
+      ret.lateralTuning.pid.kf = 0.00018
+      ret.steerActuatorDelay = 0.15
 
     elif candidate in (CAR.HONDA_E, CAR.HONDA_E_ADVANCE):
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.6], [0.18]] # TODO: can probably use some tuning
